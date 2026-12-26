@@ -1,5 +1,5 @@
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, localcontext
 from enum import Enum
 
 from pydantic import Field
@@ -38,3 +38,13 @@ def prediction_signal(config, forecast, now):
                          confidence=Decimal(str(forecast.confidence)),
                          event_key=f'prediction:{config.interval}:{forecast.as_of.isoformat()}',
                          expires_at=forecast.forecast_for)
+
+
+def target_quantity(order_value, price):
+    """Asset units that order_value (quote currency) buys at price, rounded down to 8 decimals."""
+    with localcontext() as ctx:
+        ctx.prec = 50
+        quantity = (Decimal(order_value) / Decimal(price)).quantize(Decimal('0.00000001'), rounding=ROUND_DOWN)
+    if quantity <= 0:
+        raise PortfolioError('Amount is too small to buy any units at the current price')
+    return quantity

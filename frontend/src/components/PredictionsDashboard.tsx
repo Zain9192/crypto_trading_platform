@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import SymbolPicker from './SymbolPicker'
+import { COINS } from '../coins'
 
 type Request = <T>(path: string, method?: string, body?: unknown) => Promise<T>
 export interface Forecast {
@@ -18,8 +19,7 @@ interface ModelVersion { version: string; algorithm: string; trained_at: string;
 
 // 1M is excluded: too few monthly candles exist to train a model (see docs/DEMO_WORKFLOW.md, Part B).
 export const INTERVALS = ['1h', '4h', '1d', '1w']
-// Top-50 coins with a Binance USDT pair and enough history to train on all four intervals (docs/DEMO_WORKFLOW.md, Part B).
-export const COINS = ['BTC', 'ETH', 'BNB', 'XRP', 'SOL', 'TRX', 'ZEC', 'DOGE', 'LINK', 'ADA', 'XLM', 'NEAR', 'BCH', 'LTC', 'AVAX', 'UNI', 'HBAR', 'AAVE', 'PAXG', 'USDC']
+export { COINS }
 const ARROW = { up: '▲', down: '▼', neutral: '◆' }
 const price = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: value < 1 ? 6 : 2 })
 const pct = (value: number) => `${value >= 0 ? '+' : ''}${(value * 100).toFixed(2)}%`

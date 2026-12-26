@@ -259,11 +259,16 @@ Section **Exchanges**.
 - [ ] Show balances, BTC/USDT price, recent trades. Production connections are read-only by design.
 
 ### 6. Trading bots
-Section **Bots**.
-- [ ] New bot: mode **Paper USD**, your portfolio, pair **BTC/USD**, interval **1d**, confidence **0.5–0.7**, tick **Enable** → save → **Start** → state `running`.
-- [ ] Watch `docker compose logs -f trading-worker`; open **History** → decision such as `hold / no_position` or a buy when the model is confident enough.
-- [ ] **Stop**, **Close position**.
-- [ ] Optional: a **Binance Spot Testnet** bot on the connection from step 5 (pair **BTC/USDT**) places real testnet orders.
+Section **Bots** → **Create a bot** asks for four things only: **Trading mode**, **Coin**, **Amount** (USD, or USDT on testnet) and **Target profit %**.
+- [ ] Mode **Paper USD**, coin **BTC**, amount **100**, target **1** → **Create and start bot**. The paper portfolio is picked automatically.
+- [ ] Within ~30 s the bot buys $100 of BTC at the current price (`target_entry` in **Decisions and fills**). The position line shows the units bought, the entry price and **Take profit** = entry × 1.01.
+- [ ] Point out: **no stop loss** — if the price falls the position stays open; the AI model is not used. Last result shows `waiting_for_target`.
+- [ ] When the price reaches the target, the bot sells everything (`take_profit`), shows **Target reached: the trade is closed** and stops. **Start (buy now)** opens a new trade.
+- [ ] To exit early: **Stop**, then **Close paper position** (sells at the current price, even at a loss).
+- [ ] Not enough cash → the bot goes to `error` with *Insufficient available cash*; **Reset error**, lower the amount (**Edit bot settings**), **Start** again.
+- [ ] Optional: the same with **Binance Spot Testnet** (pair **BTC/USDT**, amount ≥ Binance's minimum order, ~10 USDT) places real testnet orders.
+
+Bots created through the API without `"strategy": "target"` still use the AI-signal rules (interval, confidence, asset units per buy).
 
 ### 7. Notifications, alerts & reports
 Section **Notifications**.

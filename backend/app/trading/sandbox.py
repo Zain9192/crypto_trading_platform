@@ -5,10 +5,11 @@ from decimal import Decimal, localcontext
 import psycopg
 from psycopg.rows import dict_row
 
+from app.exchange.adapters import ExchangeFailure
 from app.exchange.contracts import ConnectionPolicy
 from app.exchange.service import configured_cipher, ExchangeService
 from app.portfolio.risk import PortfolioError
-from app.trading.execution import prediction_signal
+from app.trading.execution import prediction_signal, target_quantity
 from app.trading.orders import client_order_id
 from app.trading.sandbox_adapter import SandboxAdapter, SubmissionRejected
 
@@ -98,6 +99,16 @@ class SandboxEngine:
                 with self.repository.transaction() as c:
                     c.execute('UPDATE trading_bots SET close_requested=false WHERE bot_id=%s', (row['bot_id'],))
                 return
+            target = config.strategy == 'target'
+            if side is None and target:
+                if position:
+                    with self.repository.transaction() as c:
+                        self.success(c, row['bot_id'], 'waiting_for_target')
+                    return
+                # Each unfilled IOC entry is a new attempt; starting again bumps the revision.
+                with self.repository.transaction() as c:
+                    n = c.execute("SELECT count(*) AS n FROM sandbox_orders WHERE bot_id=%s AND side='buy'", (row['bot_id'],)).fetchone()['n']
+                side, event_key, reason = 'buy', f"target:{row['revision']}:entry:{n}", 'target_entry'
             if side is None:
                 forecast = self.prediction.predict(config.symbol.split('/')[0], config.interval)
                 if forecast.quote_asset != 'USDT':
@@ -113,10 +124,14 @@ class SandboxEngine:
                     side, reason = 'hold', 'no_position'
             balances = adapter.get_balance()
             self.save_balances(config.connection_id, balances)
-            request = None
+            request, entry_error = None, None
             if side != 'hold':
-                amount = position['quantity'] if side == 'sell' else config.order_amount
-                request = adapter.prepare(client_order_id(row['bot_id'], event_key), config.symbol, side, amount, quote.price, config.slippage_bps)
+                try:
+                    request = self.prepare(adapter, row, config, side, event_key, position, quote.price)
+                except (PortfolioError, ExchangeFailure) as exc:
+                    if reason != 'target_entry':
+                        raise
+                    side, reason, entry_error = 'hold', str(exc), str(exc)
             with self.repository.transaction() as c:
                 current, _ = self.repository.locked(c, row['user_id'], row['bot_id'])
                 if current['revision'] != row['revision'] or (not current['close_requested'] and current['state'] != 'running'):
@@ -130,7 +145,9 @@ class SandboxEngine:
                     try:
                         self.risk(c, config, request, balances, quote.observed_at)
                     except PortfolioError as exc:
-                        if reason != 'prediction':
+                        if reason == 'target_entry':
+                            entry_error = str(exc)
+                        elif reason != 'prediction':
                             raise
                         side, reason, request = 'hold', str(exc), None
                 c.execute('INSERT INTO trading_decisions(bot_id,event_key,signal,reason) VALUES (%s,%s,%s,%s)',
@@ -141,6 +158,10 @@ class SandboxEngine:
                         (request.client_order_id, row['bot_id'], config.connection_id, event_key, config.symbol, side, request.amount, request.price))
                 if request:
                     c.execute("UPDATE trading_bots SET last_result='submitting',last_tick_at=now(),next_run_at=now()+interval '30 seconds' WHERE bot_id=%s", (row['bot_id'],))
+                elif entry_error:
+                    # A rejected entry (e.g. low balance) needs the user: reset, fix, start again.
+                    c.execute('''UPDATE trading_bots SET state='error',last_error=%s,last_result='entry_rejected',
+                        last_tick_at=now(),updated_at=now() WHERE bot_id=%s''', (entry_error, row['bot_id']))
                 else:
                     self.success(c, row['bot_id'], reason)
             if request:
@@ -164,6 +185,17 @@ class SandboxEngine:
                 with self.repository.transaction() as c:
                     order = c.execute('SELECT * FROM sandbox_orders WHERE order_id=%s', (request.client_order_id,)).fetchone()
                 self.reconcile(row, order, adapter)
+
+    @staticmethod
+    def prepare(adapter, row, config, side, event_key, position, price):
+        if side == 'sell':
+            amount = position['quantity']
+        elif config.strategy == 'target':
+            # Size against the limit price so the order never costs more than the amount.
+            amount = target_quantity(config.order_value, price * (1 + Decimal(config.slippage_bps) / 10000))
+        else:
+            amount = config.order_amount
+        return adapter.prepare(client_order_id(row['bot_id'], event_key), config.symbol, side, amount, price, config.slippage_bps)
 
     @staticmethod
     def risk(c, config, request, balances, observed_at):
@@ -280,6 +312,10 @@ class SandboxEngine:
                 self.unfilled(c, row['bot_id'], status)
             else:
                 self.success(c, row['bot_id'], status)
+            if config.strategy == 'target' and order['side'] == 'sell' and status not in ACTIVE and p['quantity'] == 0:
+                # The trade is complete: a target bot stops after selling its whole position.
+                c.execute('''UPDATE trading_bots SET state='stopped',revision=revision+1,last_result='target_reached'
+                    WHERE bot_id=%s AND state=%s''', (row['bot_id'], 'running'))
 
     @staticmethod
     def unfilled(c, bot_id, status):

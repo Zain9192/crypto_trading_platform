@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from app.portfolio.accounting import money
 from app.portfolio.risk import PortfolioError
+from app.trading.execution import target_quantity
 from app.trading.executor import TradingExecutor
 
 
@@ -38,6 +39,7 @@ class TradingEngine:
                 raise PortfolioError('Quote does not match bot symbol')
             price = self.quote(asset, now)
             position = c.execute('SELECT * FROM trading_positions WHERE bot_id=%s', (bot_id,)).fetchone()
+            target = config.strategy == 'target'
             reason, side, key = None, 'hold', None
             if position:
                 if close:
@@ -50,6 +52,12 @@ class TradingEngine:
                     side, key = 'sell', f"exit:{position['entry_order_id']}"
             elif close:
                 return {'status': 'no_position'}
+            if key is None and target:
+                if position:
+                    self._success(c, bot_id, 'waiting_for_target')
+                    return {'status': 'waiting_for_target'}
+                # One entry per start: starting again bumps the revision and allows a new trade.
+                side, key, reason = 'buy', f"target:{row['revision']}:entry", 'target_entry'
             if key is None:
                 if prediction_error:
                     raise PortfolioError(prediction_error)
@@ -66,14 +74,17 @@ class TradingEngine:
             if existing:
                 self._success(c, bot_id, 'already_processed')
                 return {'status': 'already_processed', 'decision': existing}
-            order = None
+            order, entry_error = None, None
             if side != 'hold':
                 pending = c.execute("SELECT count(*) AS count FROM portfolio_orders WHERE portfolio_id=%s AND status='pending'",
                                     (config.portfolio_id,)).fetchone()['count']
                 try:
                     if pending >= config.max_open_trades:
                         raise PortfolioError('Maximum bot open-trade limit reached')
-                    quantity = position['quantity'] if side == 'sell' else config.order_amount
+                    if side == 'sell':
+                        quantity = position['quantity']
+                    else:
+                        quantity = target_quantity(config.order_value, price) if target else config.order_amount
                     # A savepoint keeps a business rejection out of accounting.
                     with c.transaction():
                         order = self.executor.fill(c, row, config, key, side, quantity, price)
@@ -81,7 +92,9 @@ class TradingEngine:
                             stops = []
                             for pct, sign, fallback in ((config.stop_loss_pct, -1, order['stop_loss_price']),
                                                        (config.take_profit_pct, 1, order['take_profit_price'])):
-                                stops.append(money(price * (1 + sign * pct / 100)) if pct is not None else fallback)
+                                # Target bots never fall back to the portfolio's stop loss.
+                                stops.append(money(price * (1 + sign * pct / 100)) if pct is not None
+                                             else None if target else fallback)
                             stop, take = stops
                             if stop is not None and not 0 < stop < price or take is not None and take <= price:
                                 raise PortfolioError('Exit threshold is outside supported price precision')
@@ -94,10 +107,21 @@ class TradingEngine:
                     # Retry protective exits on the next tick if funds are reserved.
                     if key.startswith('exit:'):
                         raise
+                    if target:
+                        side, entry_error = 'hold', reason
             decision = c.execute('''INSERT INTO trading_decisions(bot_id,event_key,signal,reason,order_id)
                 VALUES (%s,%s,%s,%s,%s) RETURNING *''',
                 (bot_id, key, side, reason, order['order_id'] if order else None)).fetchone()
+            if entry_error:
+                # A rejected entry (e.g. insufficient cash) needs the user: reset, fix, start again.
+                c.execute('''UPDATE trading_bots SET state='error',last_error=%s,last_result='entry_rejected',
+                    last_tick_at=now(),updated_at=now() WHERE bot_id=%s''', (entry_error, bot_id))
+                return {'status': 'skipped', 'decision': decision, 'order': None}
             self._success(c, bot_id, 'filled' if order else reason)
+            if target and order and side == 'sell':
+                # The trade is complete: a target bot stops after selling.
+                c.execute('''UPDATE trading_bots SET state='stopped',revision=revision+1,last_result=%s
+                    WHERE bot_id=%s''', ('target_reached' if reason == 'take_profit' else reason, bot_id))
             return {'status': 'filled' if order else 'skipped', 'decision': decision, 'order': order}
 
     @staticmethod
