@@ -3,11 +3,26 @@ import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import SymbolPicker from './SymbolPicker'
 import { COINS } from '../coins'
+import type { Portfolio } from '../api/portfolio'
 
 type Request = <T>(path: string, method?: string, body?: unknown) => Promise<T>
 type Config = { portfolio_id: number | null; connection_id?: string | null; symbol: string; interval: string; mode: 'paper' | 'sandbox'; strategy?: 'prediction' | 'target'; order_value?: string | null; min_quote_per_order?: string; max_quote_per_order?: string; max_open_positions?: number; slippage_bps?: number; enabled: boolean; confidence_threshold: string; order_amount?: string | null; max_open_trades: number; stop_loss_pct: string | null; take_profit_pct: string | null }
-type Bot = { bot_id: string; config: Config; state: string; failures: number; last_error: string | null; last_result: string | null; last_tick_at: string | null; price_observed_at?: string | null; realized_pnl?: { realized_pnl: string } | null; fees?: { fee_currency: string; amount: string }[]; balances?: { currency: string; free: string; used: string; observed_at: string }[]; sandbox_orders?: { order_id: string; status: string; side: string; amount: string; filled: string; cost: string; last_error: string | null }[]; position?: { unrealized_pnl?: string; quantity: string; entry_price: string; stop_loss_price: string | null; take_profit_price: string | null } | null }
+type Bot = { bot_id: string; config: Config; state: string; failures: number; last_error: string | null; last_result: string | null; last_tick_at: string | null; price_observed_at?: string | null; realized_pnl?: { realized_pnl: string } | null; fees?: { fee_currency: string; amount: string }[]; balances?: { currency: string; free: string; used: string; observed_at: string }[]; sandbox_orders?: { order_id: string; status: string; side: string; amount: string; filled: string; cost: string; last_error: string | null }[]; position?: { unrealized_pnl?: string; market_value?: string; invested?: string; quantity: string; entry_price: string; stop_loss_price: string | null; take_profit_price: string | null } | null; last_price?: string | null; trades?: ClosedTrade[] }
+type ClosedTrade = { opened_at: string; closed_at: string; quantity: string; entry_price: string; exit_price: string; invested: string; proceeds: string; pnl: string; pnl_pct: string; reason: string }
 type History = { items: { decision_id: number; signal: string; reason: string; order_status: string | null; quantity: string | null; simulation_price: string | null; created_at: string }[]; next_cursor: number | null }
+
+const num = (value?: string | null) => value === null || value === undefined ? null : Number(value)
+const amount = (value: number | null, currency: string) => value === null ? '—' : `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
+const signed = (value: number | null, currency: string) => value === null ? '—' : `${value > 0 ? '+' : ''}${amount(value, currency)}`
+const percent = (value: number | null) => value === null || !Number.isFinite(value) ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
+const price = (value: number | null) => value === null ? '—' : value.toLocaleString(undefined, { maximumFractionDigits: value < 1 ? 8 : 2 })
+const tone = (value: number | null) => value === null || value === 0 ? '' : value > 0 ? 'positive' : 'negative'
+const ago = (value?: string | null) => { if (!value) return 'never'; const s = Math.max(0, Math.round((Date.now() - new Date(value).getTime()) / 1000)); return s < 90 ? `${s}s ago` : `${Math.round(s / 60)} min ago` }
+const REASONS: Record<string, string> = { take_profit: 'Target reached', manual_close: 'Closed manually', stop_loss: 'Stop loss', prediction: 'AI sell signal' }
+
+function Metric({ label, value, className = '', note }: { label: string; value: string; className?: string; note?: string }) {
+  return <div><span>{label}</span><strong className={className}>{value}</strong>{note && <small className="muted">{note}</small>}</div>
+}
 
 export default function TradingDashboard({ request }: { request: Request }) {
   const [key] = useState(() => crypto.randomUUID())
@@ -25,6 +40,8 @@ export default function TradingDashboard({ request }: { request: Request }) {
   const detail = useQuery({ queryKey: ['bot', key, selected], queryFn: () => request<Bot>(`/bots/${selected}`), enabled: !!selected, refetchInterval: 5000, ...common })
   const history = useQuery({ queryKey: ['bot-history', key, selected, cursor], queryFn: () => request<History>(`/bots/${selected}/history${cursor ? `?before=${cursor}` : ''}`), enabled: !!selected, refetchInterval: 5000, ...common })
   const bot = detail.data
+  const paperPortfolio = portfolios.data?.[0]?.portfolio_id
+  const account = useQuery({ queryKey: ['bot-account', key, paperPortfolio], queryFn: () => request<Portfolio>(`/portfolios/${paperPortfolio}`), enabled: paperPortfolio !== undefined, refetchInterval: 5000, ...common })
   async function action(operation: () => Promise<unknown>) {
     setBusy(true); setError('')
     try { await operation(); await Promise.all([cache.invalidateQueries({ queryKey: ['bots', key] }), cache.invalidateQueries({ queryKey: ['bot', key] }), cache.invalidateQueries({ queryKey: ['bot-history', key] })]) }
@@ -99,6 +116,23 @@ export default function TradingDashboard({ request }: { request: Request }) {
     <p>Paper USD or Binance Spot Testnet virtual assets. Each bot manages one position at a time using fresh market prices. Stopping pauses monitoring and leaves holdings open.</p>
     <p>Paper fills use the latest USD quote with zero simulated fees. Exit thresholds are checked on worker ticks, not guaranteed execution prices. Testnet uses price-limited immediate-or-cancel orders. Only one unresolved order per testnet account is allowed.</p>
     {(error || bots.error || detail.error || history.error || portfolios.error || connections.error) && <p role="alert" className="error-banner">{error || String(bots.error ?? detail.error ?? history.error ?? portfolios.error ?? connections.error)}</p>}
+    {account.data && (() => {
+      const a = account.data, initial = Number(a.initial_cash), cash = Number(a.cash_balance), total = num(a.total_value), pnl = num(a.total_pnl)
+      return <section className="portfolio-card" aria-label="Paper account">
+        <h3>Paper account (USD)</h3>
+        <div className="portfolio-metrics bot-metrics">
+          <Metric label="Cash balance" value={amount(cash, 'USD')} />
+          <Metric label="Available cash" value={amount(Number(a.available_cash), 'USD')} note={Number(a.reserved_cash) ? `${amount(Number(a.reserved_cash), 'USD')} reserved` : undefined} />
+          <Metric label="Holdings value" value={amount(total === null ? null : total - cash, 'USD')} />
+          <Metric label="Total value" value={amount(total, 'USD')} />
+          <Metric label="Realized P&L" value={signed(Number(a.realized_pnl), 'USD')} className={tone(Number(a.realized_pnl))} />
+          <Metric label="Unrealized P&L" value={signed(num(a.unrealized_pnl), 'USD')} className={tone(num(a.unrealized_pnl))} />
+          <Metric label="Total P&L" value={signed(pnl, 'USD')} className={tone(pnl)} note={pnl === null ? undefined : `${percent(pnl / initial * 100)} of ${amount(initial, 'USD')} starting cash`} />
+        </div>
+        {!a.valuation_complete && <p className="muted">No live price for {a.unpriced_symbols.join(', ')}: totals that need it show —.</p>}
+        <p className="muted">Whole portfolio: every bot plus manual trades from Portfolio &amp; risk.</p>
+      </section>
+    })()}
     <section className="portfolio-card" aria-label="Create a target bot"><h3>Create a bot</h3>
       <p>The bot buys the amount of the coin as soon as it starts, then sells everything when the price reaches the target profit and stops. There is no stop loss: if the price falls, the position stays open until the target is reached or you close it.</p>
       <form className="portfolio-form" key={newMode} onSubmit={createTarget}>
@@ -124,10 +158,35 @@ export default function TradingDashboard({ request }: { request: Request }) {
       </div>
       {isTarget(bot) && <p>Target bot · Amount {bot.config.order_value} {bot.config.mode === 'paper' ? 'USD' : 'USDT'} · Target +{bot.config.take_profit_pct}% · No stop loss</p>}
       {isTarget(bot) && bot.last_result === 'target_reached' && <p className="positive">Target reached: the trade is closed. Press Start to trade again.</p>}
-      {bot.position && <p>Position: {bot.position.quantity} units · Entry {bot.position.entry_price} · Stop {bot.position.stop_loss_price ?? 'off'} · Take profit {bot.position.take_profit_price ?? 'off'}</p>}
+      {(() => {
+        const quote = bot.config.mode === 'paper' ? 'USD' : 'USDT', p = bot.position, last = num(bot.last_price)
+        const realized = num(bot.realized_pnl?.realized_pnl) ?? 0, trades = bot.trades ?? []
+        const wins = trades.filter(t => Number(t.pnl) > 0).length
+        const summary = <div className="portfolio-metrics bot-metrics">
+          <Metric label="Realized P&L (closed trades)" value={signed(realized, quote)} className={tone(realized)} note={bot.config.mode === 'paper' ? `${trades.length} closed trade${trades.length === 1 ? '' : 's'}${trades.length ? `, ${wins} profitable` : ''}` : 'Excludes third-currency fees'} />
+          <Metric label="Last checked price" value={last === null ? '—' : `${price(last)} ${quote}`} note={`Checked ${ago(bot.price_observed_at)}`} />
+        </div>
+        if (!p) return <section className="portfolio-card" aria-label="Bot profit and loss"><h3>Profit &amp; loss</h3>{summary}<p className="muted">No open position.</p></section>
+        const qty = Number(p.quantity), entry = Number(p.entry_price), invested = num(p.invested) ?? qty * entry
+        const value = num(p.market_value), unrealized = num(p.unrealized_pnl), target = num(p.take_profit_price), stop = num(p.stop_loss_price)
+        return <section className="portfolio-card" aria-label="Bot profit and loss"><h3>Open position &amp; profit</h3>
+          <div className="portfolio-metrics bot-metrics">
+            <Metric label="Units held" value={price(qty)} note={bot.config.symbol.split('/')[0]} />
+            <Metric label="Entry price" value={`${price(entry)} ${quote}`} />
+            <Metric label="Invested" value={amount(invested, quote)} />
+            <Metric label="Current value" value={amount(value, quote)} />
+            <Metric label="Unrealized P&L" value={signed(unrealized, quote)} className={tone(unrealized)} note={unrealized === null ? 'Waiting for a price' : percent(unrealized / invested * 100)} />
+            <Metric label="Target price" value={target === null ? 'Off' : `${price(target)} ${quote}`} note={target !== null && last !== null ? (last >= target ? 'Reached: sells on the next check' : `${percent((target / last - 1) * 100)} to go`) : undefined} />
+            <Metric label="Stop loss" value={stop === null ? 'None' : `${price(stop)} ${quote}`} note={stop === null ? 'Held until target or manual close' : undefined} />
+          </div>
+          {summary}
+        </section>
+      })()}
+      {!!bot.trades?.length && <><h3>Closed trades</h3>
+        <div className="table-wrap"><table><thead><tr><th>Opened</th><th>Closed</th><th>Units</th><th>Entry</th><th>Exit</th><th>Invested</th><th>Proceeds</th><th>P&amp;L</th><th>P&amp;L %</th><th>Closed by</th></tr></thead>
+          <tbody>{bot.trades.map(t => <tr key={t.closed_at}><td>{new Date(t.opened_at).toLocaleString()}</td><td>{new Date(t.closed_at).toLocaleString()}</td><td>{price(Number(t.quantity))}</td><td>{price(Number(t.entry_price))}</td><td>{price(Number(t.exit_price))}</td><td>{amount(Number(t.invested), 'USD')}</td><td>{amount(Number(t.proceeds), 'USD')}</td><td className={tone(Number(t.pnl))}>{signed(Number(t.pnl), 'USD')}</td><td className={tone(Number(t.pnl))}>{percent(Number(t.pnl_pct))}</td><td>{REASONS[t.reason] ?? t.reason}</td></tr>)}</tbody></table></div></>}
       {bot.state === 'stopped' && <details key={`${bot.bot_id}:${JSON.stringify(bot.config)}`}><summary>Edit bot settings</summary><p>Exit thresholds on an existing position remain fixed at entry.</p>{isTarget(bot) ? <form className="portfolio-form" onSubmit={e => editTarget(e, bot)}>{targetFields(bot.config)}<button disabled={busy}>Save settings</button></form> : <form className="portfolio-form" onSubmit={e => save(e, bot)}>{fields(bot.config)}<button disabled={busy}>Save settings</button></form>}</details>}
       {bot.config.mode === 'sandbox' && <>
-        <p>USDT realized P&amp;L: {bot.realized_pnl?.realized_pnl ?? '0'} · Unrealized: {bot.position?.unrealized_pnl ?? '—'} · Quote observed: {bot.price_observed_at ? new Date(bot.price_observed_at).toLocaleString() : 'unavailable'}. P&amp;L excludes third-currency fees.</p>
         <p>Recorded fees: {bot.fees?.map(f => `${f.amount} ${f.fee_currency}`).join(', ') || 'None'}</p>
         <h3>Testnet account balances</h3>
         <div className="table-wrap"><table><thead><tr><th>Asset</th><th>Free</th><th>Used</th><th>Observed</th></tr></thead><tbody>{bot.balances?.map(b => <tr key={b.currency}><td>{b.currency}</td><td>{b.free}</td><td>{b.used}</td><td>{new Date(b.observed_at).toLocaleString()}</td></tr>)}</tbody></table></div>

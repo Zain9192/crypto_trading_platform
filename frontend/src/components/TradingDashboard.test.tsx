@@ -14,14 +14,19 @@ const targetBot = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
-function mount({ portfolios = [{ portfolio_id: 7 }], connections = [] as unknown[], bots = [] as unknown[] } = {}) {
+const account = { portfolio_id: 7, mode: 'paper', initial_cash: '1000', cash_balance: '905.2', available_cash: '905.2', reserved_cash: '0',
+  total_value: '1007.2', realized_pnl: '5.2', unrealized_pnl: '2', total_pnl: '7.2', cash_allocation_pct: '89.87', valuation_complete: true,
+  unpriced_symbols: [], holdings: [], pending_orders: [], risk_settings: {} }
+
+function mount({ portfolios = [{ portfolio_id: 7 }], connections = [] as unknown[], bots = [] as unknown[], detail = targetBot() as unknown } = {}) {
   const request = vi.fn(async (path: string, method?: string) => {
     if (path === '/portfolios') return portfolios
+    if (path === '/portfolios/7') return account
     if (path === '/exchanges') return connections
     if (path === '/bots' && !method) return bots
     if (path === '/bots' && method === 'POST') return { bot_id: 'bot-1' }
     if (path.endsWith('/control/start')) return { state: 'running' }
-    if (path === '/bots/bot-1') return targetBot()
+    if (path === '/bots/bot-1') return detail
     if (path.startsWith('/bots/bot-1/history')) return { items: [], next_cursor: null }
     throw new Error(`unexpected ${method ?? 'GET'} ${path}`)
   })
@@ -78,4 +83,53 @@ it('shows the target, no stop loss and a closed trade for a finished target bot'
   expect(await screen.findByText('Target bot · Amount 250 USD · Target +4% · No stop loss')).toBeInTheDocument()
   expect(screen.getByText(/Target reached: the trade is closed/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Start (buy now)' })).toBeEnabled()
+})
+
+const select = async (label = 'paper · ETH/USD · stopped') => {
+  await screen.findByRole('option', { name: label })
+  fireEvent.change(screen.getByLabelText('Saved bot'), { target: { value: 'bot-1' } })
+}
+const metric = (region: HTMLElement, label: string) => within(region).getByText(label).parentElement!
+
+it('shows the paper account balance and profit and loss', async () => {
+  mount()
+  const bar = await screen.findByRole('region', { name: 'Paper account' })
+  expect(metric(bar, 'Cash balance')).toHaveTextContent('905.20 USD')
+  expect(metric(bar, 'Holdings value')).toHaveTextContent('102.00 USD')
+  expect(metric(bar, 'Total value')).toHaveTextContent('1,007.20 USD')
+  expect(metric(bar, 'Realized P&L')).toHaveTextContent('+5.20 USD')
+  expect(metric(bar, 'Unrealized P&L')).toHaveTextContent('+2.00 USD')
+  expect(metric(bar, 'Total P&L')).toHaveTextContent('+7.20 USD+0.72% of 1,000.00 USD starting cash')
+  expect(within(metric(bar, 'Total P&L')).getByText('+7.20 USD')).toHaveClass('positive')
+})
+
+it('shows the open position, its profit and the distance to the target', async () => {
+  mount({ bots: [targetBot({ state: 'running' })], detail: targetBot({
+    state: 'running', last_result: 'waiting_for_target', last_price: '51000', price_observed_at: new Date().toISOString(),
+    realized_pnl: { realized_pnl: '0' }, trades: [],
+    position: { quantity: '0.002', entry_price: '50000', invested: '100', market_value: '102', unrealized_pnl: '2', take_profit_price: '52500', stop_loss_price: null },
+  }) })
+  await select('paper · ETH/USD · running')
+  const panel = await screen.findByRole('region', { name: 'Bot profit and loss' })
+  expect(metric(panel, 'Invested')).toHaveTextContent('100.00 USD')
+  expect(metric(panel, 'Current value')).toHaveTextContent('102.00 USD')
+  expect(metric(panel, 'Unrealized P&L')).toHaveTextContent('+2.00 USD+2.00%')
+  expect(metric(panel, 'Target price')).toHaveTextContent('52,500 USD+2.94% to go')
+  expect(metric(panel, 'Stop loss')).toHaveTextContent('NoneHeld until target or manual close')
+  expect(metric(panel, 'Last checked price')).toHaveTextContent('51,000 USD')
+})
+
+it('lists closed trades with their profit', async () => {
+  mount({ bots: [targetBot()], detail: targetBot({ last_price: '52600', realized_pnl: { realized_pnl: '5.2' }, trades: [
+    { opened_at: '2026-12-26T10:00:00Z', closed_at: '2026-12-26T12:00:00Z', quantity: '0.002', entry_price: '50000', exit_price: '52600',
+      invested: '100', proceeds: '105.2', pnl: '5.2', pnl_pct: '5.2', reason: 'take_profit' },
+  ] }) })
+  await select()
+  const panel = await screen.findByRole('region', { name: 'Bot profit and loss' })
+  expect(metric(panel, 'Realized P&L (closed trades)')).toHaveTextContent('+5.20 USD1 closed trade, 1 profitable')
+  expect(within(panel).getByText('No open position.')).toBeInTheDocument()
+  const row = screen.getByRole('cell', { name: 'Target reached' }).closest('tr')!
+  expect(within(row).getByText('+5.20 USD')).toHaveClass('positive')
+  expect(within(row).getByText('+5.20%')).toBeInTheDocument()
+  expect(within(row).getByText('105.20 USD')).toBeInTheDocument()
 })

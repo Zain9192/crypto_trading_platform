@@ -2,6 +2,7 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from app.portfolio.accounting import ZERO, money
 from app.portfolio.repository import PostgresPortfolioRepository
 from app.portfolio.risk import PortfolioError
 from app.trading.contracts import BotConfig, BotSnapshot
@@ -40,18 +41,50 @@ class TradingRepository(PostgresPortfolioRepository):
         with self.transaction() as c:
             row = self.find(c, user_id, bot_id)
             if row['connection_id'] is None:
-                row['position'] = c.execute('SELECT * FROM trading_positions WHERE bot_id=%s', (bot_id,)).fetchone()
+                position = c.execute('SELECT * FROM trading_positions WHERE bot_id=%s', (bot_id,)).fetchone()
+                if position:
+                    position['invested'] = money(position['quantity'] * position['entry_price'])
+                    if row['last_price'] is not None:
+                        position['market_value'] = money(position['quantity'] * row['last_price'])
+                        position['unrealized_pnl'] = position['market_value'] - position['invested']
+                row['position'] = position
+                row['trades'], realized = self.paper_trades(c, bot_id)
+                row['realized_pnl'] = {'realized_pnl': realized}
             else:
                 row['position'] = c.execute('''SELECT *, CASE WHEN quantity>0 THEN cost_basis/quantity ELSE 0 END AS entry_price
                     FROM sandbox_positions WHERE bot_id=%s AND quantity>0''', (bot_id,)).fetchone()
-                if row['position'] and row['last_price'] is not None:
-                    row['position']['unrealized_pnl'] = row['position']['quantity'] * row['last_price'] - row['position']['cost_basis']
+                if row['position']:
+                    row['position']['invested'] = row['position']['cost_basis']
+                    if row['last_price'] is not None:
+                        row['position']['market_value'] = row['position']['quantity'] * row['last_price']
+                        row['position']['unrealized_pnl'] = row['position']['market_value'] - row['position']['cost_basis']
+                row['trades'] = []  # testnet fills are listed in sandbox_orders
                 row['sandbox_orders'] = c.execute('SELECT * FROM sandbox_orders WHERE bot_id=%s ORDER BY created_at DESC LIMIT 25', (bot_id,)).fetchall()
                 row['balances'] = c.execute('SELECT * FROM sandbox_balances WHERE connection_id=%s ORDER BY currency', (row['connection_id'],)).fetchall()
                 row['realized_pnl'] = c.execute('SELECT realized_pnl FROM sandbox_positions WHERE bot_id=%s', (bot_id,)).fetchone()
                 row['fees'] = c.execute('''SELECT f.fee_currency,sum(f.fee) AS amount FROM sandbox_fills f
                     JOIN sandbox_orders o USING(order_id) WHERE o.bot_id=%s GROUP BY f.fee_currency''', (bot_id,)).fetchall()
             return row
+
+    @staticmethod
+    def paper_trades(c, bot_id, limit=50):
+        """Closed round trips (buy then sell) of one paper bot, newest first, and their total realized P&L."""
+        fills = c.execute('''SELECT d.reason,o.side,o.quantity,o.simulation_price,o.fee,o.completed_at
+            FROM trading_decisions d JOIN portfolio_orders o USING(order_id)
+            WHERE d.bot_id=%s AND o.status='filled' ORDER BY o.completed_at,d.decision_id''', (bot_id,)).fetchall()
+        trades, entry = [], None
+        for fill in fills:
+            if fill['side'] == 'buy':
+                entry = {'opened_at': fill['completed_at'], 'quantity': fill['quantity'], 'entry_price': fill['simulation_price'],
+                         'invested': money(fill['quantity'] * fill['simulation_price'] + fill['fee'])}
+            elif entry:
+                proceeds = money(fill['quantity'] * fill['simulation_price'] - fill['fee'])
+                pnl = proceeds - entry['invested']
+                trades.append({**entry, 'closed_at': fill['completed_at'], 'exit_price': fill['simulation_price'],
+                               'proceeds': proceeds, 'pnl': pnl, 'pnl_pct': money(pnl / entry['invested'] * 100),
+                               'reason': fill['reason']})
+                entry = None
+        return trades[::-1][:limit], sum((t['pnl'] for t in trades), ZERO)
 
     def create(self, user_id, config):
         with self.transaction() as c:

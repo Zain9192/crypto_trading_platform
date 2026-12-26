@@ -117,6 +117,9 @@ def test_buys_on_start_holds_on_any_loss_and_closes_at_target(db):
         (D('0.002'), D('50000'), D('52500'), None)
     # A 60% drop never sells, and the AI is never consulted.
     assert tick(repo, engine, bot_id, 20000)['status'] == 'waiting_for_target'
+    falling = bot(repo, bot_id)
+    assert falling['last_price'] == D('20000')
+    assert (falling['position']['invested'], falling['position']['market_value'], falling['position']['unrealized_pnl']) ==         (D('100'), D('40'), D('-60'))
     assert tick(repo, engine, bot_id, 52499.99)['status'] == 'waiting_for_target'
     assert bot(repo, bot_id)['position'] is not None
     # Target reached: sells everything and the bot stops.
@@ -128,6 +131,9 @@ def test_buys_on_start_holds_on_any_loss_and_closes_at_target(db):
         reasons = [r['reason'] for r in c.execute('SELECT reason FROM trading_decisions WHERE bot_id=%s ORDER BY decision_id', (bot_id,))]
     assert cash == D('1005.2')  # 1000 - 100 + 0.002 * 52600
     assert reasons == ['target_entry', 'take_profit']
+    assert done['realized_pnl'] == {'realized_pnl': D('5.2')}
+    (trade,) = done['trades']
+    assert (trade['entry_price'], trade['exit_price'], trade['invested'], trade['proceeds'], trade['pnl'], trade['pnl_pct'], trade['reason']) ==         (D('50000'), D('52600'), D('100'), D('105.2'), D('5.2'), D('5.2'), 'take_profit')
 
 
 @needs_db
@@ -140,7 +146,9 @@ def test_starting_again_opens_a_new_trade(db):
         c.execute("INSERT INTO trading_worker_heartbeat(worker_id) VALUES ('qa')")
     TradingService(repo).control(1, bot_id, 'start')
     assert tick(repo, engine, bot_id, 40000)['status'] == 'filled'
-    assert bot(repo, bot_id)['position']['quantity'] == D('0.0025')
+    again = bot(repo, bot_id)
+    assert again['position']['quantity'] == D('0.0025')
+    assert len(again['trades']) == 1  # the open trade is not counted until it closes
 
 
 @needs_db

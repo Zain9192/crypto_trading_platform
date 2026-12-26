@@ -38,6 +38,9 @@ class TradingEngine:
             if asset.symbol.upper() != config.symbol.split('/')[0]:
                 raise PortfolioError('Quote does not match bot symbol')
             price = self.quote(asset, now)
+            # Shown on the bot panel as the last checked price and used for unrealized P&L.
+            c.execute('UPDATE trading_bots SET last_price=%s,price_observed_at=%s WHERE bot_id=%s',
+                      (price, asset.last_updated, bot_id))
             position = c.execute('SELECT * FROM trading_positions WHERE bot_id=%s', (bot_id,)).fetchone()
             target = config.strategy == 'target'
             reason, side, key = None, 'hold', None
