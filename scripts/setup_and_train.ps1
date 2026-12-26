@@ -229,7 +229,17 @@ try {
     if ($missing) { throw "Missing tables: $($missing -join ', '). The postgres volume is older than the migrations: apply database/postgres/*.sql in order (README)." }
     if ($tables.Count -lt $MinTables) { throw "Only $($tables.Count) tables (expected $MinTables+). Apply missing migrations from database/postgres (README)." }
     Write-Ok "$($tables.Count) tables, including $($RequiredTables -join ', ')"
-    @{ Status = 'OK'; Detail = "$($tables.Count) tables present" }
+    # Postgres runs database/postgres/*.sql only on a new volume. 014 is idempotent, so apply it to older volumes.
+    $detail = "$($tables.Count) tables present"
+    $google = @(Invoke-Sql "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'users' and column_name = 'google_sub'")
+    if (-not $google) {
+      # Comment lines are dropped: Windows PowerShell 5.1 mangles double quotes in native arguments.
+      $sql = (Get-Content -LiteralPath (Join-Path $ProjectRoot 'database/postgres/014_google_signin.sql') | Where-Object { $_ -notmatch '^\s*--' }) -join ' '
+      Invoke-Sql $sql | Out-Null
+      Write-Ok 'Applied 014_google_signin.sql (Google sign-in column)'
+      $detail += '; applied 014'
+    }
+    @{ Status = 'OK'; Detail = $detail }
   } | Out-Null
 
   # Which pairs need training? (decides whether step 5 waits)

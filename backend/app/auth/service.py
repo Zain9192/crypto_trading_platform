@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pyotp
 
+from app.auth.google import GoogleTokenError, verify_google_id_token
 from app.auth.repository import DuplicateUserError, UserRepositoryProtocol
 from app.core.config import Settings
 from app.core.security import (
@@ -111,6 +113,62 @@ class AuthService:
 
         self.repository.reset_failed_login(int(user["user_id"]))
         return self._issue_token_pair(user)
+
+    def google_login(self, credential: str, totp_code: str | None = None) -> dict[str, Any]:
+        """Signs in with a Google ID token: the linked user, else the user with that email (linked now),
+        else a new trader. 2FA, lockout and deactivation apply exactly as for password sign-in."""
+        try:
+            claims = verify_google_id_token(credential, self.settings.google_client_id)
+        except GoogleTokenError as exc:
+            raise AuthenticationError(str(exc)) from exc
+        google_sub, email = str(claims["sub"]), str(claims["email"]).lower()
+
+        user = self.repository.get_user_by_google_sub(google_sub)
+        if not user:
+            user = self.repository.get_user_by_email(email)
+            if user:
+                user = self._link_google(user, google_sub)
+            else:
+                user = self._create_google_user(email, google_sub)
+
+        self._assert_account_available(user)
+        if bool(user["totp_enabled"]):
+            if not totp_code:
+                raise TwoFactorRequiredError("Two-factor authentication code is required")
+            if not self._verify_totp(user, totp_code):
+                self.repository.record_failed_login(
+                    int(user["user_id"]),
+                    self.settings.login_max_failed_attempts,
+                    self.settings.login_lockout_minutes,
+                )
+                raise TwoFactorInvalidError("Invalid two-factor authentication code")
+        self.repository.reset_failed_login(int(user["user_id"]))
+        return self._issue_token_pair(user)
+
+    def _link_google(self, user: dict[str, Any], google_sub: str) -> dict[str, Any]:
+        linked = self.repository.get_google_sub(int(user["user_id"]))
+        if linked and linked != google_sub:
+            raise AuthenticationError("This email is linked to a different Google account")
+        if not bool(user["is_active"]):
+            raise AuthenticationError("User account is unavailable")
+        # An unverified email may have been registered by someone else: Google proves who owns it,
+        # so that person's password and 2FA must not survive the link.
+        return self.repository.link_google_account(int(user["user_id"]), google_sub,
+                                                   reset_credentials=not bool(user["is_email_verified"]))
+
+    def _create_google_user(self, email: str, google_sub: str) -> dict[str, Any]:
+        base = re.sub(r"[^A-Za-z0-9_.-]", "", email.split("@")[0])[:40] or "trader"
+        base = base.ljust(3, "0")
+        for attempt in range(6):
+            username = base if attempt == 0 else f"{base}-{secrets.token_hex(3)}"
+            try:
+                return self.repository.create_google_user(username, email, google_sub)
+            except DuplicateUserError:
+                # A concurrent sign-in may have created this email; otherwise the username is taken.
+                existing = self.repository.get_user_by_email(email)
+                if existing:
+                    return self._link_google(existing, google_sub)
+        raise AuthenticationError("Could not create an account; please try again")
 
     def refresh(self, refresh_token: str) -> dict[str, Any]:
         payload = decode_token(refresh_token, "refresh", self.settings)

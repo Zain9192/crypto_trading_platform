@@ -157,6 +157,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #63cbff; outline-offset: 3px; }
 .portfolio-shell { max-width: 1440px; margin: 0 auto; display: grid; gap: 20px; }
 .auth-panel { max-width: 580px; margin: 0 auto; padding: 28px; }
+.google-signin { display: grid; justify-items: center; gap: 12px; margin-top: 18px; }
+.google-signin > div[data-testid="google-button"] { min-height: 44px; }
+.auth-divider { display: flex; align-items: center; gap: 12px; width: 100%; margin: 0; color: #8ea0b7; font-size: .85rem; }
+.auth-divider::before, .auth-divider::after { content: ""; flex: 1; border-top: 1px solid #203853; }
 .portfolio-toolbar { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .portfolio-card { padding: 22px; }
 .portfolio-card p, .muted { color: #a8bad0; line-height: 1.55; }

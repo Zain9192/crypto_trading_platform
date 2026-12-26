@@ -8,6 +8,8 @@ from app.auth.dependencies import get_auth_service, get_current_user
 from app.auth.repository import DuplicateUserError
 from app.auth.schemas import (
     EmailVerificationRequest,
+    GoogleConfigResponse,
+    GoogleLoginRequest,
     LoginRequest,
     LogoutRequest,
     MessageResponse,
@@ -92,6 +94,25 @@ def login(payload: LoginRequest, service: Annotated[AuthService, Depends(get_aut
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     except TwoFactorInvalidError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+
+@router.get("/google/config", response_model=GoogleConfigResponse)
+def google_config() -> GoogleConfigResponse:
+    # The client ID is public; the sign-in button needs it. Empty means the feature is off.
+    client_id = get_settings().google_client_id
+    return GoogleConfigResponse(enabled=bool(client_id), client_id=client_id or None)
+
+
+@router.post("/google", response_model=TokenPairResponse)
+def google_login(payload: GoogleLoginRequest, service: Annotated[AuthService, Depends(get_auth_service)]) -> TokenPairResponse:
+    if not service.settings.google_client_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Google sign-in is not configured")
+    try:
+        return TokenPairResponse(**service.google_login(payload.credential, payload.totp_code))
+    except AccountLockedError as exc:
+        raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
     except AuthenticationError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 

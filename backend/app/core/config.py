@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     login_lockout_minutes: int = 15
     auth_data_encryption_key: str = ""
     totp_issuer: str = "AI Crypto Trading Platform"
+    # OAuth 2.0 Web client ID from Google Cloud Console; empty disables "Continue with Google".
+    google_client_id: str = ""
 
     coingecko_base_url: str = "https://api.coingecko.com/api/v3"
     binance_market_base_url: str = "https://api.binance.com"

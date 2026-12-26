@@ -44,6 +44,16 @@ class LoginRequest(BaseModel):
     totp_code: str | None = Field(default=None, pattern=r"^\d{6}$")
 
 
+class GoogleLoginRequest(BaseModel):
+    credential: str = Field(min_length=20, max_length=4096)  # Google ID token from the sign-in button
+    totp_code: str | None = Field(default=None, pattern=r"^\d{6}$")
+
+
+class GoogleConfigResponse(BaseModel):
+    enabled: bool
+    client_id: str | None = None
+
+
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=20)
 

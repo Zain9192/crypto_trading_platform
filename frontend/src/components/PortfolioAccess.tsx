@@ -7,6 +7,7 @@ import ExchangeDashboard from './ExchangeDashboard'
 import TradingDashboard from './TradingDashboard'
 import NotificationsDashboard from './NotificationsDashboard'
 import AdminDashboard from './AdminDashboard'
+import GoogleSignIn from './GoogleSignIn'
 import PredictionsDashboard from './PredictionsDashboard'
 
 export default function PortfolioAccess() {
@@ -21,6 +22,8 @@ export default function PortfolioAccess() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [verification, setVerification] = useState('')
+  // A Google credential waiting for the account's 2FA code.
+  const [pendingGoogle, setPendingGoogle] = useState<string | null>(null)
 
   async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const current = session.current
@@ -83,6 +86,17 @@ export default function PortfolioAccess() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Request failed') }
     finally { setBusy(false) }
   }
+  async function googleSignIn(credential: string, totp?: string) {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      session.current = await api<Tokens>('/auth/google', undefined, 'POST', { credential, totp_code: totp || null })
+      setPendingGoogle(null); setSignedIn(true)
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401 && cause.message === 'Two-factor authentication code is required') {
+        setPendingGoogle(credential); setNotice('Enter the 6-digit code from your authenticator app to finish signing in with Google.')
+      } else setError(cause instanceof Error ? cause.message : 'Google sign-in failed')
+    } finally { setBusy(false) }
+  }
   async function logout() {
     setBusy(true); setError('')
     try {
@@ -108,6 +122,13 @@ export default function PortfolioAccess() {
   return <section className="portfolio-shell market-panel auth-panel">
     <p className="eyebrow">Portfolio & risk</p><h2>{mode === 'login' ? 'Sign in to your portfolio' : mode === 'register' ? 'Create an account' : 'Verify your email'}</h2>
     <p className="subtitle">Practice with virtual USD, review holdings and P&L, and test risk limits. No real funds or exchange orders.</p>
+    {pendingGoogle && mode === 'login' && <form className="portfolio-form" aria-label="Google sign-in two-factor code" onSubmit={event => {
+      event.preventDefault(); void googleSignIn(pendingGoogle, String(new FormData(event.currentTarget).get('googleTotp')))
+    }}>
+      <label>2FA code<input name="googleTotp" inputMode="numeric" pattern="[0-9]{6}" required autoComplete="one-time-code" autoFocus /></label>
+      <div className="portfolio-toolbar"><button className="primary-button" disabled={busy}>{busy ? 'Please wait…' : 'Continue with Google'}</button>
+        <button type="button" disabled={busy} onClick={() => { setPendingGoogle(null); setNotice('') }}>Cancel</button></div>
+    </form>}
     <form onSubmit={submit} className="portfolio-form">
       {mode === 'register' && <label>Username<input name="username" required minLength={3} autoComplete="username" /></label>}
       {mode !== 'verify' ? <>
@@ -117,9 +138,10 @@ export default function PortfolioAccess() {
       </> : <label>Verification token<input value={verification} onChange={e => setVerification(e.target.value)} required minLength={20} autoComplete="off" /></label>}
       <button className="primary-button" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Register' : 'Verify email'}</button>
     </form>
+    {mode !== 'verify' && !pendingGoogle && <GoogleSignIn onCredential={credential => void googleSignIn(credential)} />}
     {error && <p role="alert" className="error-banner">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <div className="portfolio-toolbar">{(['login', 'register', 'verify'] as const).filter(item => item !== mode).map(item =>
-      <button key={item} disabled={busy} onClick={() => { setMode(item); setError(''); setNotice('') }}>{item === 'login' ? 'Back to sign in' : item === 'register' ? 'Create account' : 'Verify email'}</button>)}</div>
+      <button key={item} disabled={busy} onClick={() => { setMode(item); setError(''); setNotice(''); setPendingGoogle(null) }}>{item === 'login' ? 'Back to sign in' : item === 'register' ? 'Create account' : 'Verify email'}</button>)}</div>
   </section>
 }

@@ -449,6 +449,31 @@ curl -X POST "http://localhost:8000/api/v1/auth/logout" \
 
 Logout revokes the refresh token. Already-issued access tokens remain valid until their configured expiry.
 
+### Continue with Google
+
+The sign-in page shows a **Continue with Google** button when `GOOGLE_CLIENT_ID` is set; without it the button is hidden and only email/password sign-in is offered.
+
+**One-time setup (Google Cloud Console):**
+
+1. <https://console.cloud.google.com> → create or pick a project → **APIs & Services → OAuth consent screen**: app name, support email, scopes `openid`, `email`, `profile`. While it is in *Testing*, add the Google accounts that may sign in as **test users** (or publish the app).
+2. **APIs & Services → Credentials → Create credentials → OAuth client ID** → type **Web application**.
+3. **Authorized JavaScript origins:** `http://localhost:5173` (and `http://localhost` if you use it); add `https://<your domain>` for production. No redirect URI and no client secret are needed.
+4. Copy the client ID (`…apps.googleusercontent.com`) into `.env`: `GOOGLE_CLIENT_ID=...` and run `docker compose up -d --build`.
+
+**How it works:** Google returns a signed ID token to the page; `POST /api/v1/auth/google` verifies its signature with Google's public keys, the audience (your client ID), issuer, expiry and that Google verified the email, then issues this app's normal access/refresh tokens. `GET /api/v1/auth/google/config` tells the page whether the feature is on.
+
+| Situation | Result |
+| --- | --- |
+| Google account already linked | Signs in to that account |
+| A user with the same email exists | The Google account is linked and the user signs in to the **same account**. If that email was never verified, its password and 2FA are removed and its sessions revoked (whoever registered it could not prove they own the email) |
+| New email | A verified `trader` account is created; username from the email (a suffix is added if taken); **no password** — this user always signs in with Google |
+| 2FA enabled | The 6-digit code is still required |
+| Deactivated / locked account | Refused, as with password sign-in |
+
+Any Google account may sign in (no domain restriction). Existing volumes: migration `014_google_signin.sql` adds `users.google_sub`; `scripts/setup_and_train.ps1` applies it automatically, or run
+`Get-Content database/postgres/014_google_signin.sql -Raw | docker compose exec -T postgres psql -U crypto_user -d crypto_trading`.
+Password sign-in keeps working before the migration is applied.
+
 ## Running tests
 
 Backend:
@@ -670,6 +695,6 @@ For existing deployments, apply `database/postgres/005_exchange.sql`, configure 
 
 ## Phases 7–11 — account workspace and operations
 
-After upgrading an existing PostgreSQL volume, apply migrations `006_trading.sql` through `013_verification_email.sql` in filename order; fresh Compose volumes initialize them automatically. Rebuild and start the `trading-worker` and `notification-worker` services with the backend/frontend. The signed-in workspace provides bot controls, inbox/alerts, reports and admin tools for admin users. Bots created in the workspace are **target bots**: the user picks a mode, a coin, an amount (USD, or USDT on testnet) and a target profit %. On start the bot buys that amount at the current price, sells the whole position when the price reaches entry × (1 + target %), then stops. There is no stop loss and the AI model is not used; the user can stop the bot and close the position manually. Bots created through the API without `"strategy": "target"` keep the AI-signal rules and require an active compatible model and fresh market history. Binance testnet bots additionally require verified sandbox credentials. Production exchange writes stay disabled.
+After upgrading an existing PostgreSQL volume, apply migrations `006_trading.sql` through `014_google_signin.sql` in filename order; fresh Compose volumes initialize them automatically. Rebuild and start the `trading-worker` and `notification-worker` services with the backend/frontend. The signed-in workspace provides bot controls, inbox/alerts, reports and admin tools for admin users. Bots created in the workspace are **target bots**: the user picks a mode, a coin, an amount (USD, or USDT on testnet) and a target profit %. On start the bot buys that amount at the current price, sells the whole position when the price reaches entry × (1 + target %), then stops. There is no stop loss and the AI model is not used; the user can stop the bot and close the position manually. Bots created through the API without `"strategy": "target"` keep the AI-signal rules and require an active compatible model and fresh market history. Binance testnet bots additionally require verified sandbox credentials. Production exchange writes stay disabled.
 
 Notification email is opt-in and disabled until SMTP or SendGrid is configured; verification tokens are queued encrypted in production and sent by the email worker. The admin dashboard reads audit and health data; it does not replace external provider checks. Use [the plan](docs/PROJECT_EXECUTION_PLAN.md#9-feature-sequence--do-not-reorder-without-approval) for outstanding phase validation and [the production runbook](deploy/README.md) for TLS, secrets, backups and the manual deployment workflow.

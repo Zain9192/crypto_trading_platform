@@ -8,7 +8,7 @@ import pyotp
 from fastapi.testclient import TestClient
 
 from app.auth.dependencies import get_user_repository
-from app.auth.repository import DuplicateUserError
+from app.auth.repository import UNUSABLE_PASSWORD, DuplicateUserError
 from app.main import app
 
 
@@ -50,6 +50,7 @@ class FakeUserRepository:
             "totp_enabled": False,
             "totp_secret": None,
             "created_at": now,
+            "google_sub": None,
         }
         self.users[self.next_user_id] = user
         self.next_user_id += 1
@@ -118,6 +119,29 @@ class FakeUserRepository:
     def disable_totp(self, user_id: int) -> None:
         self.users[user_id]["totp_enabled"] = False
         self.users[user_id]["totp_secret"] = None
+
+    def get_user_by_google_sub(self, google_sub: str) -> dict[str, Any] | None:
+        return self._copy(next((u for u in self.users.values() if u.get("google_sub") == google_sub), None))
+
+    def get_google_sub(self, user_id: int) -> str | None:
+        return self.users[user_id].get("google_sub")
+
+    def link_google_account(self, user_id: int, google_sub: str, reset_credentials: bool) -> dict[str, Any]:
+        if any(u.get("google_sub") == google_sub and u["user_id"] != user_id for u in self.users.values()):
+            raise DuplicateUserError("This Google account is already linked to another user")
+        user = self.users[user_id]
+        user.update(google_sub=google_sub, is_email_verified=True)
+        if reset_credentials:
+            user.update(password_hash=UNUSABLE_PASSWORD, totp_enabled=False, totp_secret=None)
+            for token in self.refresh_tokens.values():
+                if token["user_id"] == user_id and token["revoked_at"] is None:
+                    token["revoked_at"] = datetime.now(timezone.utc)
+        return self._copy(user)
+
+    def create_google_user(self, username: str, email: str, google_sub: str) -> dict[str, Any]:
+        user = self.create_user(username, email, UNUSABLE_PASSWORD)
+        self.users[user["user_id"]].update(is_email_verified=True, google_sub=google_sub)
+        return self._copy(self.users[user["user_id"]])
 
 
 repo = FakeUserRepository()

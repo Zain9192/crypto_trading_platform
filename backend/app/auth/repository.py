@@ -11,6 +11,13 @@ class DuplicateUserError(ValueError):
     pass
 
 
+# Stored instead of a bcrypt hash for Google-only users: never matches any password.
+UNUSABLE_PASSWORD = '!google-sign-in-only'
+_USER_COLUMNS = '''user_id, username, email, password_hash, role, is_active,
+                   is_email_verified, failed_login_attempts, locked_until,
+                   totp_enabled, totp_secret, created_at'''
+
+
 class UserRepositoryProtocol(Protocol):
     def get_user_by_email(self, email: str) -> dict[str, Any] | None: ...
     def get_user_by_id(self, user_id: int) -> dict[str, Any] | None: ...
@@ -27,6 +34,10 @@ class UserRepositoryProtocol(Protocol):
     def save_totp_secret(self, user_id: int, encrypted_secret: str) -> None: ...
     def enable_totp(self, user_id: int) -> None: ...
     def disable_totp(self, user_id: int) -> None: ...
+    def get_user_by_google_sub(self, google_sub: str) -> dict[str, Any] | None: ...
+    def get_google_sub(self, user_id: int) -> str | None: ...
+    def link_google_account(self, user_id: int, google_sub: str, reset_credentials: bool) -> dict[str, Any]: ...
+    def create_google_user(self, username: str, email: str, google_sub: str) -> dict[str, Any]: ...
 
 
 class PostgresUserRepository:
@@ -239,3 +250,54 @@ class PostgresUserRepository:
                 (user_id,),
             )
         self.connection.commit()
+
+    # google_sub is read only by these methods, so password sign-in keeps working on a
+    # database that has not yet applied 014_google_signin.sql.
+    def get_user_by_google_sub(self, google_sub: str) -> dict[str, Any] | None:
+        with self.connection.cursor() as cursor:
+            cursor.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE google_sub = %s", (google_sub,))
+            return cursor.fetchone()
+
+    def get_google_sub(self, user_id: int) -> str | None:
+        with self.connection.cursor() as cursor:
+            cursor.execute("SELECT google_sub FROM users WHERE user_id = %s", (user_id,))
+            row = cursor.fetchone()
+        return row["google_sub"] if row else None
+
+    def link_google_account(self, user_id: int, google_sub: str, reset_credentials: bool) -> dict[str, Any]:
+        """Links a Google account; Google has verified the email. reset_credentials drops a password
+        and 2FA set by whoever registered this unverified email, and signs out their sessions."""
+        try:
+            with self.connection.transaction(), self.connection.cursor() as cursor:
+                cursor.execute(
+                    f"""UPDATE users SET google_sub = %s, is_email_verified = TRUE,
+                        password_hash = CASE WHEN %s THEN %s ELSE password_hash END,
+                        totp_enabled = totp_enabled AND NOT %s,
+                        totp_secret = CASE WHEN %s THEN NULL ELSE totp_secret END,
+                        updated_at = NOW()
+                    WHERE user_id = %s RETURNING {_USER_COLUMNS}""",
+                    (google_sub, reset_credentials, UNUSABLE_PASSWORD, reset_credentials, reset_credentials, user_id),
+                )
+                user = cursor.fetchone()
+                if reset_credentials:
+                    cursor.execute("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = %s AND revoked_at IS NULL",
+                                   (user_id,))
+            # Inside an implicit transaction the block above is only a savepoint.
+            self.connection.commit()
+            return user
+        except UniqueViolation as exc:
+            raise DuplicateUserError("This Google account is already linked to another user") from exc
+
+    def create_google_user(self, username: str, email: str, google_sub: str) -> dict[str, Any]:
+        try:
+            with self.connection.transaction(), self.connection.cursor() as cursor:
+                cursor.execute(
+                    f"""INSERT INTO users (username, email, password_hash, role, is_email_verified, google_sub)
+                    VALUES (%s, lower(%s), %s, 'trader', TRUE, %s) RETURNING {_USER_COLUMNS}""",
+                    (username, email, UNUSABLE_PASSWORD, google_sub),
+                )
+                user = cursor.fetchone()
+            self.connection.commit()
+            return user
+        except UniqueViolation as exc:
+            raise DuplicateUserError("Email or username is already registered") from exc
