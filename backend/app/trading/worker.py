@@ -55,7 +55,8 @@ def main():
                         protected['stop_loss_price'] is not None and price <= protected['stop_loss_price'] or
                         protected['take_profit_price'] is not None and price >= protected['take_profit_price'])
                     trade_signal, error = None, None
-                    if not exit_due:
+                    # Target bots never use the model: they buy on start and sell at the target.
+                    if not exit_due and config.strategy == 'prediction':
                         try:
                             forecast = prediction.predict(config.symbol.split('/')[0], config.interval)
                             trade_signal = prediction_signal(config, forecast, datetime.now(timezone.utc))
