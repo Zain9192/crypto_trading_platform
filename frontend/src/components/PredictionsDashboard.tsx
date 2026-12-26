@@ -92,7 +92,7 @@ export default function PredictionsDashboard({ request }: { request: Request }) 
     <div className="portfolio-toolbar"><h2>AI predictions</h2><span className="live-pill">Educational forecast · not financial advice</span><button disabled={fetching} onClick={refresh}>{fetching ? 'Forecasting…' : 'Refresh forecast'}</button></div>
     <p className="subtitle">Next-candle forecasts from the active trained model (Random Forest, XGBoost and LSTM) on every interval that has one. Confidence is uncalibrated.</p>
 
-    <section className="market-panel portfolio-card"><h3>Forecast</h3>
+    <section className="market-panel portfolio-card picker-panel"><h3>Forecast</h3>
       <div className="portfolio-form">
         <SymbolPicker label="Symbol" options={COINS} value={symbol} onChange={setSymbol} />
       </div>
