@@ -164,6 +164,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .portfolio-metrics span { display: block; color: #a8bad0; font-size: .85rem; }
 .portfolio-metrics strong { display: block; margin-top: 10px; font-size: 1.65rem; overflow-wrap: anywhere; }
 .portfolio-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.forecast-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.forecast-card .portfolio-metrics strong { font-size: 1.25rem; }
 .portfolio-form, .portfolio-form fieldset { display: grid; gap: 14px; }
 .portfolio-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .portfolio-form label { display: grid; gap: 7px; color: #c2d1e2; font-size: .9rem; }
@@ -171,7 +173,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .success-banner { border: 1px solid #2b8065; background: #102e28; color: #a8eed4; padding: 14px; border-radius: 9px; }
 .portfolio-shell h3 { margin: 0 0 12px; }
 .portfolio-shell .section-heading h3 { margin: 0; }
-@media (max-width: 800px) { .portfolio-columns { grid-template-columns: 1fr; } .portfolio-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 800px) { .portfolio-columns, .forecast-grid { grid-template-columns: 1fr; } .portfolio-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 440px) { .portfolio-metrics { grid-template-columns: 1fr; } }
 
 .portfolio-form textarea, .portfolio-shell select { width: 100%; min-width: 0; color: #e7edf7; border: 1px solid #365575; border-radius: 7px; padding: 10px; background: #08182c; font: inherit; }
