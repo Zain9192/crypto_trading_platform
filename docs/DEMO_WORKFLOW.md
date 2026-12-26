@@ -13,6 +13,8 @@ Verified on 2026-11-14 (Windows 11, Docker Desktop, Compose v5): **57/57 end-to-
 | [E. Live browser demo](#e-live-browser-demo-script) | Presenter script, module by module | 15–20 min |
 | [F. Troubleshooting](#f-troubleshooting) | Known messages and fixes | — |
 
+> **Shortcut for Parts A and B:** [`scripts/setup_and_train.ps1`](../scripts/setup_and_train.ps1) runs every command below, checks each result and trains only the missing models. See [SETUP_SCRIPT.md](SETUP_SCRIPT.md) for all options.
+
 ---
 
 ## A. Start the stack
