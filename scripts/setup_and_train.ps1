@@ -40,7 +40,8 @@ $MinTables = 27
 
 # "-Coins BTC,ETH" arrives as one string under "powershell -File"; accept commas or spaces either way.
 $Coins = @($Coins | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() } | Select-Object -Unique)
-$Intervals = @($Intervals | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
+# PowerShell parses an unquoted 1d as the decimal number 1, so "-Intervals 1h,1d" arrives as '1h','1'.
+$Intervals = @($Intervals | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $v = "$_".ToLowerInvariant(); if ($v -eq '1') { '1d' } else { $v } } | Select-Object -Unique)
 foreach ($i in $Intervals) { if (-not $IntervalMs.ContainsKey($i)) { Write-Host "Unknown interval '$i'. Use 1h, 4h, 1d or 1w (1M cannot be trained)." -ForegroundColor Red; exit 1 } }
 foreach ($c in $Coins) { if ($c -notmatch '^[A-Z0-9]{2,15}$') { Write-Host "Invalid coin symbol '$c'." -ForegroundColor Red; exit 1 } }
 $Pairs = @(foreach ($c in $Coins) { foreach ($i in $Intervals) { "$c $i" } })
@@ -63,11 +64,15 @@ function Invoke-Docker([string[]]$Arguments) {
   } finally { $ErrorActionPreference = $previous }
 }
 
-# Runs one step, records it in the summary. A step returns @{ Status = 'OK'|'WARN'|'SKIP'|'FAIL'; Detail = '...' } or throws.
+# Runs one step, records it in the summary. A step returns @{ Status = 'OK'|'WARN'|'SKIP'; Detail = '...' } or throws.
 function Invoke-Step([string]$Name, [scriptblock]$Body, [switch]$Fatal) {
   Write-Banner $Name
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  try { $r = & $Body } catch { $r = @{ Status = 'FAIL'; Detail = $_.Exception.Message } ; Write-Fail $r.Detail }
+  try { $r = & $Body } catch {
+    # Only steps 0-4 can fail the run; a problem in steps 5-7 is reported and the run carries on.
+    $r = @{ Status = $(if ($Fatal) { 'FAIL' } else { 'WARN' }); Detail = $_.Exception.Message }
+    if ($Fatal) { Write-Fail $r.Detail } else { Write-Warn $r.Detail }
+  }
   $clock.Stop()
   $Results.Add([pscustomobject]@{ Step = $Name; Status = $r.Status; Time = ('{0:mm\:ss}' -f $clock.Elapsed); Detail = $r.Detail })
   if ($Fatal -and $r.Status -eq 'FAIL') { Show-Summary; exit 1 }
@@ -261,7 +266,7 @@ try {
   } | Out-Null
 
   # 6. Train ------------------------------------------------------------
-  $Failed = @(); $NotReady = @()
+  $Failed = @(); $NotReady = @(); $Missing = @()
   Invoke-Step '6. Train models' {
     if ($SkipTraining) { Write-Info 'Skipped (-SkipTraining).'; return @{ Status = 'SKIP'; Detail = '-SkipTraining' } }
     $skipped = $Pairs.Count - $ToTrain.Count
@@ -287,13 +292,14 @@ try {
       else {
         $failedList += $pair
         $reason = (Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Where-Object { $_ -match 'Error|error|required|gaps' } | Select-Object -Last 1)
-        Write-Host (" FAILED ({0:N0}s) - {1}" -f $clock.Elapsed.TotalSeconds, $log) -ForegroundColor Red
+        Write-Host (" not trained ({0:N0}s) - {1}" -f $clock.Elapsed.TotalSeconds, $log) -ForegroundColor Yellow
         if ($reason) { Write-Info "    $($reason.Trim())" }
       }
     }
     $script:Failed = $failedList
-    if ($failedList) { Write-Fail "Failed: $($failedList -join ', ')" } else { Write-Ok "$done model(s) trained and activated" }
-    @{ Status = $(if ($failedList) { 'FAIL' } elseif ($NotReady) { 'WARN' } else { 'OK' }); Detail = "Trained $done/$($ready.Count); failed $($failedList.Count); not ready $($NotReady.Count); already active $skipped" }
+    if ($failedList) { Write-Warn "Not trained (training failed): $($failedList -join ', '). Continuing." }
+    if ($done) { Write-Ok "$done model(s) trained and activated" }
+    @{ Status = $(if ($failedList -or $NotReady) { 'WARN' } else { 'OK' }); Detail = "Trained $done/$($ready.Count); failed $($failedList.Count); not ready $($NotReady.Count); already active $skipped" }
   } | Out-Null
 
   # 7. Verify -----------------------------------------------------------
@@ -304,19 +310,27 @@ try {
     Write-Info "trained | expected | missing"
     Write-Info ("{0,7} | {1,8} | {2}" -f $have, $Pairs.Count, $(if ($missing) { $missing -join ', ' } else { 'none' }))
     if (-not $missing) { Write-Ok "All $have pairs have an active model"; return @{ Status = 'OK'; Detail = "$have/$($Pairs.Count) active models" } }
-    $unexpected = @($missing | Where-Object { $Failed -contains $_ -or ((-not $SkipTraining) -and $NotReady -notcontains $_) })
-    @{ Status = $(if ($unexpected) { 'FAIL' } else { 'WARN' }); Detail = "$have/$($Pairs.Count) active; missing: $($missing -join ', ')" }
+    $script:Missing = $missing
+    @{ Status = 'WARN'; Detail = "$have/$($Pairs.Count) active; missing: $($missing -join ', ')" }
   } | Out-Null
 
   Show-Summary
-  $failedSteps = @($Results | Where-Object Status -eq 'FAIL')
-  if ($failedSteps) {
-    Write-Host "Finished with failures. Fix the cause above, then rerun: trained pairs are skipped." -ForegroundColor Red
-    $exitCode = 2
-  } else {
-    Write-Host "Done. App: http://localhost:$(if ($DotEnv['FRONTEND_PORT']) { $DotEnv['FRONTEND_PORT'] } else { '5173' })   API docs: $($HealthUrl -replace '/api/v1/health$', '/docs')" -ForegroundColor Green
-    $exitCode = 0
+  # If step 7 could not read the registry, fall back to what step 6 knows.
+  if (-not $Missing) { $Missing = @(@($Failed) + @($NotReady) | Where-Object { $_ }) }
+  if ($Missing) {
+    Write-Host "Not trained ($($Missing.Count)) - the app runs without them; their forecast cards show 'No trained model':" -ForegroundColor Yellow
+    foreach ($pair in $Missing) {
+      $s, $i = $pair -split ' '
+      $why = if ($Failed -contains $pair) { "training failed - see $(Join-Path $LogDir "$s-$i.log")" }
+        elseif ($History -and $History[$pair] -and $History[$pair].Status -ne 'OK') { "history not ready ($($History[$pair].Status)) - see step 5" }
+        elseif ($SkipTraining) { 'not trained yet (-SkipTraining)' }
+        else { 'no active model' }
+      Write-Host ("  {0,-10} {1}" -f $pair, $why) -ForegroundColor Yellow
+    }
+    Write-Host "Rerun the same command later to train only these." -ForegroundColor Yellow
   }
+  Write-Host "App is running: http://localhost:$(if ($DotEnv['FRONTEND_PORT']) { $DotEnv['FRONTEND_PORT'] } else { '5173' })   API docs: $($HealthUrl -replace '/api/v1/health$', '/docs')" -ForegroundColor Green
+  $exitCode = 0
 } finally {
   try { Stop-Transcript | Out-Null } catch { }
   Pop-Location
