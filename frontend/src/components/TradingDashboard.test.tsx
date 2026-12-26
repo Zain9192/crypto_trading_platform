@@ -18,7 +18,7 @@ const account = { portfolio_id: 7, mode: 'paper', initial_cash: '1000', cash_bal
   total_value: '1007.2', realized_pnl: '5.2', unrealized_pnl: '2', total_pnl: '7.2', cash_allocation_pct: '89.87', valuation_complete: true,
   unpriced_symbols: [], holdings: [], pending_orders: [], risk_settings: {} }
 
-function mount({ portfolios = [{ portfolio_id: 7 }], connections = [] as unknown[], bots = [] as unknown[], detail = targetBot() as unknown } = {}) {
+function mount({ portfolios = [{ portfolio_id: 7 }], connections = [] as unknown[], bots = [] as unknown[], detail = targetBot() as unknown, details = {} as Record<string, unknown> } = {}) {
   const request = vi.fn(async (path: string, method?: string) => {
     if (path === '/portfolios') return portfolios
     if (path === '/portfolios/7') return account
@@ -26,8 +26,10 @@ function mount({ portfolios = [{ portfolio_id: 7 }], connections = [] as unknown
     if (path === '/bots' && !method) return bots
     if (path === '/bots' && method === 'POST') return { bot_id: 'bot-1' }
     if (path.endsWith('/control/start')) return { state: 'running' }
-    if (path === '/bots/bot-1') return detail
-    if (path.startsWith('/bots/bot-1/history')) return { items: [], next_cursor: null }
+    if (path.endsWith('/history')) return { items: [], next_cursor: null }
+    const id = path.match(/^\/bots\/([^/]+)$/)?.[1]
+    if (id && details[id]) return details[id]
+    if (id === 'bot-1') return detail
     throw new Error(`unexpected ${method ?? 'GET'} ${path}`)
   })
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><TradingDashboard request={request as never} /></QueryClientProvider>)
@@ -78,17 +80,13 @@ it('asks for a paper portfolio before a paper bot can be created', async () => {
 
 it('shows the target, no stop loss and a closed trade for a finished target bot', async () => {
   mount({ bots: [targetBot()] })
-  await screen.findByRole('option', { name: 'paper · ETH/USD · stopped' })
-  fireEvent.change(screen.getByLabelText('Saved bot'), { target: { value: 'bot-1' } })
-  expect(await screen.findByText('Target bot · Amount 250 USD · Target +4% · No stop loss')).toBeInTheDocument()
-  expect(screen.getByText(/Target reached: the trade is closed/)).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Start (buy now)' })).toBeEnabled()
+  const card = await screen.findByRole('article', { name: 'paper ETH/USD bot' })
+  expect(within(card).getByText('Amount 250 USD · Target +4% · No stop loss')).toBeInTheDocument()
+  expect(within(card).getByText('· Paper · Target bot')).toBeInTheDocument()
+  expect(within(card).getByText(/Target reached: the trade is closed/)).toBeInTheDocument()
+  expect(within(card).getByRole('button', { name: 'Start (buy now)' })).toBeEnabled()
 })
 
-const select = async (label = 'paper · ETH/USD · stopped') => {
-  await screen.findByRole('option', { name: label })
-  fireEvent.change(screen.getByLabelText('Saved bot'), { target: { value: 'bot-1' } })
-}
 const metric = (region: HTMLElement, label: string) => within(region).getByText(label).parentElement!
 
 it('shows the paper account balance and profit and loss', async () => {
@@ -109,7 +107,6 @@ it('shows the open position, its profit and the distance to the target', async (
     realized_pnl: { realized_pnl: '0' }, trades: [],
     position: { quantity: '0.002', entry_price: '50000', invested: '100', market_value: '102', unrealized_pnl: '2', take_profit_price: '52500', stop_loss_price: null },
   }) })
-  await select('paper · ETH/USD · running')
   const panel = await screen.findByRole('region', { name: 'Bot profit and loss' })
   expect(metric(panel, 'Invested')).toHaveTextContent('100.00 USD')
   expect(metric(panel, 'Current value')).toHaveTextContent('102.00 USD')
@@ -124,12 +121,38 @@ it('lists closed trades with their profit', async () => {
     { opened_at: '2026-12-26T10:00:00Z', closed_at: '2026-12-26T12:00:00Z', quantity: '0.002', entry_price: '50000', exit_price: '52600',
       invested: '100', proceeds: '105.2', pnl: '5.2', pnl_pct: '5.2', reason: 'take_profit' },
   ] }) })
-  await select()
   const panel = await screen.findByRole('region', { name: 'Bot profit and loss' })
   expect(metric(panel, 'Realized P&L (closed trades)')).toHaveTextContent('+5.20 USD1 closed trade, 1 profitable')
   expect(within(panel).getByText('No open position.')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Closed trades (1)'))
   const row = screen.getByRole('cell', { name: 'Target reached' }).closest('tr')!
   expect(within(row).getByText('+5.20 USD')).toHaveClass('positive')
   expect(within(row).getByText('+5.20%')).toBeInTheDocument()
   expect(within(row).getByText('105.20 USD')).toBeInTheDocument()
+})
+
+it('shows every bot as its own card, one under the other, with its own controls', async () => {
+  const btc = targetBot({ bot_id: 'bot-btc', state: 'running', last_result: 'waiting_for_target', config: { ...targetBot().config, symbol: 'BTC/USD', order_value: '100', take_profit_pct: '5' } })
+  const sol = targetBot({ bot_id: 'bot-sol', state: 'error', last_result: 'entry_rejected', last_error: 'Insufficient available cash', config: { ...targetBot().config, symbol: 'SOL/USD', order_value: '5000', take_profit_pct: '2' } })
+  const request = mount({ bots: [btc, sol, targetBot()], details: { 'bot-btc': btc, 'bot-sol': sol } })
+  expect(screen.queryByLabelText('Saved bot')).toBeNull()
+  const list = await screen.findByRole('region', { name: 'Your bots' })
+  expect(await within(list).findByRole('heading', { name: 'Your bots (3)' })).toBeInTheDocument()
+  const cards = await within(list).findAllByRole('article')
+  expect(cards.map(c => c.getAttribute('aria-label'))).toEqual(['paper BTC/USD bot', 'paper SOL/USD bot', 'paper ETH/USD bot'])
+  expect(within(cards[0]).getByText('running')).toBeInTheDocument()
+  expect(within(cards[0]).getByText('Amount 100 USD · Target +5% · No stop loss')).toBeInTheDocument()
+  expect(within(cards[1]).getByText('Insufficient available cash')).toBeInTheDocument()
+  // Each card's buttons act on its own bot.
+  fireEvent.click(within(cards[0]).getByRole('button', { name: 'Stop' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/bots/bot-btc/control/stop', 'POST'))
+  fireEvent.click(within(cards[1]).getByRole('button', { name: 'Reset error' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/bots/bot-sol/control/reset', 'POST'))
+  // History is only fetched once its section is opened.
+  expect(request.mock.calls.some(([path]) => String(path).endsWith('/history'))).toBe(false)
+})
+
+it('says when there are no bots yet', async () => {
+  mount({ bots: [] })
+  expect(await screen.findByText('No bots yet. Create one above.')).toBeInTheDocument()
 })

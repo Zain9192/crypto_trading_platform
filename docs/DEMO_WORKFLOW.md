@@ -261,7 +261,8 @@ Section **Exchanges**.
 ### 6. Trading bots
 Section **Bots** → **Create a bot** asks for four things only: **Trading mode**, **Coin**, **Amount** (USD, or USDT on testnet) and **Target profit %**.
 - [ ] Mode **Paper USD**, coin **BTC**, amount **100**, target **1** → **Create and start bot**. The paper portfolio is picked automatically.
-- [ ] Within ~30 s the bot buys $100 of BTC at the current price (`target_entry` in **Decisions and fills**). The position line shows the units bought, the entry price and **Take profit** = entry × 1.01.
+- [ ] The bot appears as a card under **Your bots** (every bot has its own card, newest first, with its state, buttons and profit).
+- [ ] Within ~30 s the bot buys $100 of BTC at the current price (`target_entry` under **Decisions and fills** in its card). **Open position & profit** shows the units bought, entry price, invested amount, current value, unrealized P&L and **Target price** = entry × 1.01 with the distance to go. The **Paper account** bar at the top shows cash, total value and P&L.
 - [ ] Point out: **no stop loss** — if the price falls the position stays open; the AI model is not used. Last result shows `waiting_for_target`.
 - [ ] When the price reaches the target, the bot sells everything (`take_profit`), shows **Target reached: the trade is closed** and stops. **Start (buy now)** opens a new trade.
 - [ ] To exit early: **Stop**, then **Close paper position** (sells at the current price, even at a loss).
