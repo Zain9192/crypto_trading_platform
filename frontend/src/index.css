@@ -174,7 +174,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .portfolio-shell h3 { margin: 0 0 12px; }
 .portfolio-shell .section-heading h3 { margin: 0; }
 @media (max-width: 800px) { .portfolio-columns, .forecast-grid { grid-template-columns: 1fr; } .portfolio-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 440px) { .portfolio-metrics { grid-template-columns: 1fr; } }
+@media (max-width: 440px) { .portfolio-metrics { grid-template-columns: 1fr; } .symbol-picker-list { height: calc(4 * 2.5rem); } }
 
 .portfolio-form textarea, .portfolio-shell select { width: 100%; min-width: 0; color: #e7edf7; border: 1px solid #365575; border-radius: 7px; padding: 10px; background: #08182c; font: inherit; }
 .portfolio-form textarea { resize: vertical; }
@@ -185,7 +185,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .symbol-picker-button:focus-visible { outline: 2px solid #3abbfd; outline-offset: 1px; }
 .symbol-picker-button[aria-expanded="true"] { border-color: #3abbfd; }
 .symbol-picker-caret { color: #8ea0b7; }
-.symbol-picker-list { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin: 4px 0 0; padding: 0; list-style: none; max-height: calc(3 * 2.5rem); overflow-y: auto; overscroll-behavior: contain; background: #08182c; border: 1px solid #3abbfd; border-radius: 7px; box-shadow: 0 10px 24px rgba(0, 0, 0, .45); }
+/* A panel holding a picker must not clip its open list, and must sit above the panels after it. */
+.picker-panel { position: relative; z-index: 100; overflow: visible; }
+.symbol-picker-list { position: absolute; top: 100%; left: 0; right: 0; z-index: 1000; margin: 4px 0 0; padding: 0; list-style: none; height: calc(5 * 2.5rem); max-height: 45vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: #365575 transparent; background: #08182c; border: 1px solid #3abbfd; border-radius: 7px; box-shadow: 0 10px 24px rgba(0, 0, 0, .45); }
 .symbol-picker-list li { display: flex; align-items: center; justify-content: space-between; height: 2.5rem; box-sizing: border-box; padding: 0 12px; color: #dceafa; cursor: pointer; }
 .symbol-picker-list li.active { background: #133a5c; }
 .symbol-picker-list li[aria-selected="true"] { color: #3abbfd; font-weight: 650; }
